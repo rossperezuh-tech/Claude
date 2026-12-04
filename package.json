@@ -11,6 +11,7 @@
     "db:seed": "prisma db seed",
     "db:reset": "prisma db push --force-reset && prisma db seed",
     "media:sort": "node scripts/media-sort.mjs",
+    "pcloud:sort": "node scripts/pcloud-sort.mjs",
     "postinstall": "prisma generate"
   },
   "prisma": {

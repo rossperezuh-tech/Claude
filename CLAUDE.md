@@ -40,7 +40,12 @@ Each business has: name, slug, color tag, status (active / back-burner / launchi
 5. **Deadlines strip** — horizontal 14-day strip on home, color-coded by business.
 6. **Quick search** — Cmd+K palette searching tasks, docs, contacts, media, businesses (`/api/search`).
 7. **Media index** — `/media` + per-business Media section: albums/photos/videos as pCloud links or paths with tags, date shot, optional business (none = personal). Links only, like Documents.
-8. **Media sorter** — `scripts/media-sort.mjs` (`npm run media:sort`): zero-dependency CLI that files a pCloud Drive folder into `Personal|Business/<name>/Photos|Videos/YYYY/YYYY-MM`, parks duplicates, dry-run by default, undoable. Guide: `docs/MEDIA.md`.
+8. **Media sorters** — two zero-dependency CLIs, same layout (`Personal|Business/<name>/Photos|Videos/YYYY/YYYY-MM`), duplicates parked in `_Duplicates`, dry-run by default, nothing ever deleted, every run undoable via a manifest in `media-reports/`:
+   - `scripts/pcloud-sort.mjs` (`npm run pcloud:sort`) — **primary**. Reorganizes media inside pCloud over its HTTP API (no desktop app, nothing downloaded). Auth via `PCLOUD_TOKEN` or `--login` (digest). `--deep` reads EXIF/mvhd over HTTP byte ranges for true capture dates. Dedupe uses pCloud's own content `hash`.
+   - `scripts/media-sort.mjs` (`npm run media:sort`) — same job for a local/mounted folder.
+   - `scripts/lib/media-dates.mjs` — shared business list, media types and capture-date parsing used by both.
+   - RP's setup: pCloud iPhone app + browser only, no desktop app. Guide: `docs/MEDIA.md`.
+   - Safety invariant: pCloud's `renamefile` **replaces** a same-named file at the destination, so every target name is reserved before any move; a reported `deletedfileid` aborts the run.
 
 ## Design direction
 
@@ -54,7 +59,7 @@ Each business has: name, slug, color tag, status (active / back-burner / launchi
 - `prisma/schema.prisma` — models; `prisma/seed.ts` — 12 businesses + sample data
 - `app/actions.ts` — all server actions (mutations)
 - `app/page.tsx` home · `app/business/[slug]` detail · `app/tasks` · `app/docs` · `app/media` · `app/api/search`
-- `scripts/media-sort.mjs` — pCloud media sorter (business list duplicated from seed; keep in sync) · `docs/MEDIA.md` — phone/pCloud workflow
+- `scripts/` — media sorters + `lib/media-dates.mjs` (business list mirrors `prisma/seed.ts`; keep in sync) · `docs/MEDIA.md` — phone/pCloud workflow
 - `components/` — QuickCapture, TodayTaskRow, CalendarStrip, Kanban, NotesEditor, BusinessForms, NewTaskForm, CommandPalette
 - `lib/` — prisma singleton, constants (statuses/priorities/colors), date helpers
 

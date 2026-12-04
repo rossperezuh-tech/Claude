@@ -27,3 +27,6 @@ next-env.d.ts
 # database
 prisma/*.db
 prisma/*.db-journal
+
+# media sorter run reports (local only)
+/media-reports

@@ -25,26 +25,16 @@ import fsp from "node:fs/promises";
 import path from "node:path";
 import crypto from "node:crypto";
 
-// Keep in sync with prisma/seed.ts
-const BUSINESSES = [
-  ["brooklyn-tea-cigs", "Brooklyn Tea Cigs"],
-  ["penthouse-yoga", "Penthouse Yoga"],
-  ["clean-plate-nyc", "Clean Plate NYC"],
-  ["brooklyn-vintage-watches", "Brooklyn Vintage Watches"],
-  ["green-shoots-studio", "Green Shoots Studio"],
-  ["nativos", "Nativos"],
-  ["vesta-nexus-capital", "Vesta - Nexus Capital"],
-  ["cre-direct-buying", "CRE Direct Buying"],
-  ["steadyhand-ai", "Steadyhand AI Consulting"],
-  ["prompt-sherpa", "The Prompt Sherpa"],
-  ["all-in-one-health", "All In One Health Shop"],
-  ["brooklyn-tiny-farm", "Brooklyn Tiny Farm"],
-];
-
-const PHOTO_EXT = new Set([
-  "jpg", "jpeg", "heic", "heif", "png", "gif", "webp", "tif", "tiff", "bmp", "dng", "raw", "cr2", "nef", "arw",
-]);
-const VIDEO_EXT = new Set(["mov", "mp4", "m4v", "avi", "mkv", "3gp", "mts", "webm"]);
+import {
+  BUSINESSES,
+  BUSINESS_BY_KEY,
+  dateFromName,
+  norm,
+  human,
+  kindOf,
+  photoDateFromBuffer,
+  mvhdDateFromBuffer,
+} from "./lib/media-dates.mjs";
 const LIVE_PHOTO_MAX = 20 * 1024 * 1024; // .mov next to a same-named photo and under this = Live Photo clip
 const FULL_HASH_MAX = 64 * 1024 * 1024; // bigger files are compared by size + first/last 4 MB
 const RESERVED = ["_Inbox", "_Duplicates", "_Reports"];
@@ -75,23 +65,7 @@ function fail(msg) {
 
 // ---------- helpers ----------
 
-const norm = (s) => s.toLowerCase().replace(/[^a-z0-9]/g, "");
-const BUSINESS_BY_KEY = new Map();
-for (const [slug, name] of BUSINESSES) {
-  BUSINESS_BY_KEY.set(norm(slug), name);
-  BUSINESS_BY_KEY.set(norm(name), name);
-}
 
-function human(bytes) {
-  const u = ["B", "KB", "MB", "GB", "TB"];
-  let i = 0;
-  let n = bytes;
-  while (n >= 1024 && i < u.length - 1) {
-    n /= 1024;
-    i++;
-  }
-  return `${n.toFixed(i < 2 ? 0 : 1)} ${u[i]}`;
-}
 
 const isInside = (child, parent) => {
   const rel = path.relative(parent, child);
@@ -116,152 +90,36 @@ async function* walk(dir, skip = () => false) {
   }
 }
 
-function kindOf(file) {
-  const ext = path.extname(file).slice(1).toLowerCase();
-  if (PHOTO_EXT.has(ext)) return "photo";
-  if (VIDEO_EXT.has(ext)) return "video";
-  return null;
-}
-
 // ---------- date detection ----------
 
-const validYM = (y, m) => y >= 1990 && y <= new Date().getFullYear() + 1 && m >= 1 && m <= 12;
-
-function dateFromName(name) {
-  const m = name.match(/(?<!\d)((?:19|20)\d{2})[-_.]?(0[1-9]|1[0-2])[-_.]?(0[1-9]|[12]\d|3[01])(?!\d)/);
-  if (!m) return null;
-  const y = +m[1];
-  const mo = +m[2];
-  return validYM(y, mo) ? { y, m: mo } : null;
-}
-
-async function readHead(file, bytes) {
+async function readChunk(file, bytes, fromEnd = false, size = 0) {
   const fh = await fsp.open(file, "r");
   try {
-    const buf = Buffer.alloc(bytes);
-    const { bytesRead } = await fh.read(buf, 0, bytes, 0);
+    const len = Math.min(bytes, fromEnd ? size : Number.MAX_SAFE_INTEGER);
+    const buf = Buffer.alloc(len);
+    const start = fromEnd ? Math.max(0, size - len) : 0;
+    const { bytesRead } = await fh.read(buf, 0, len, start);
     return buf.subarray(0, bytesRead);
   } finally {
     await fh.close();
   }
 }
 
-// Parse a TIFF block (the body of EXIF) for DateTimeOriginal, falling back to DateTime.
-function tiffDate(buf, start) {
-  if (start + 8 > buf.length) return null;
-  const bo = buf.toString("latin1", start, start + 2);
-  if (bo !== "II" && bo !== "MM") return null;
-  const le = bo === "II";
-  const u16 = (o) => (o + 2 <= buf.length ? (le ? buf.readUInt16LE(o) : buf.readUInt16BE(o)) : 0);
-  const u32 = (o) => (o + 4 <= buf.length ? (le ? buf.readUInt32LE(o) : buf.readUInt32BE(o)) : 0);
-  if (u16(start + 2) !== 42) return null;
-
-  const readIfd = (off) => {
-    const tags = new Map();
-    const base = start + off;
-    const n = u16(base);
-    if (n === 0 || n > 500) return tags;
-    for (let i = 0; i < n; i++) {
-      const e = base + 2 + i * 12;
-      if (e + 12 > buf.length) break;
-      tags.set(u16(e), u32(e + 8));
-    }
-    return tags;
-  };
-  const asDate = (off) => {
-    if (off == null) return null;
-    const s = buf.toString("latin1", start + off, start + off + 19);
-    const m = s.match(/^(\d{4}):(\d{2}):(\d{2})/);
-    if (!m) return null;
-    return validYM(+m[1], +m[2]) ? { y: +m[1], m: +m[2] } : null;
-  };
-
-  const ifd0 = readIfd(u32(start + 4));
-  const exifPtr = ifd0.get(0x8769);
-  if (exifPtr) {
-    const exif = readIfd(exifPtr);
-    const d = asDate(exif.get(0x9003)) ?? asDate(exif.get(0x9004));
-    if (d) return d;
-  }
-  return asDate(ifd0.get(0x0132));
-}
-
 async function photoDate(file) {
   const ext = path.extname(file).slice(1).toLowerCase();
   if (!["jpg", "jpeg", "heic", "heif", "tif", "tiff", "dng"].includes(ext)) return null;
-  const buf = await readHead(file, 512 * 1024);
-  if (ext === "jpg" || ext === "jpeg") {
-    let p = 2;
-    while (p + 4 < buf.length && buf[p] === 0xff) {
-      const marker = buf[p + 1];
-      const len = buf.readUInt16BE(p + 2);
-      if (marker === 0xe1 && buf.toString("latin1", p + 4, p + 10) === "Exif\0\0") return tiffDate(buf, p + 10);
-      if (marker === 0xda) break;
-      p += 2 + len;
-    }
-    return null;
-  }
-  if (ext === "tif" || ext === "tiff" || ext === "dng") return tiffDate(buf, 0);
-  // HEIC: the EXIF item sits somewhere near the top; find its TIFF header
-  let from = 0;
-  for (;;) {
-    const i = buf.indexOf("Exif\0\0", from, "latin1");
-    if (i < 0) return null;
-    const d = tiffDate(buf, i + 6);
-    if (d) return d;
-    from = i + 6;
-  }
+  return photoDateFromBuffer(await readChunk(file, 512 * 1024), ext);
 }
 
-// MP4 / MOV: creation time lives in moov > mvhd (seconds since 1904-01-01 UTC)
+// MP4 / MOV: creation time lives in moov > mvhd, which sits at the start of the
+// file for some encoders and at the end for others (iPhone), so check both.
 async function videoDate(file, size) {
   const ext = path.extname(file).slice(1).toLowerCase();
   if (!["mov", "mp4", "m4v", "3gp"].includes(ext)) return null;
-  const fh = await fsp.open(file, "r");
-  try {
-    const head = Buffer.alloc(16);
-    let pos = 0;
-    for (let guard = 0; guard < 200 && pos + 8 <= size; guard++) {
-      const { bytesRead } = await fh.read(head, 0, 16, pos);
-      if (bytesRead < 8) return null;
-      let atomSize = head.readUInt32BE(0);
-      const type = head.toString("latin1", 4, 8);
-      let headerLen = 8;
-      if (atomSize === 1) {
-        atomSize = Number(head.readBigUInt64BE(8));
-        headerLen = 16;
-      } else if (atomSize === 0) {
-        atomSize = size - pos;
-      }
-      if (atomSize < headerLen) return null;
-      if (type === "moov") {
-        const len = Math.min(atomSize - headerLen, 256 * 1024);
-        const buf = Buffer.alloc(len);
-        await fh.read(buf, 0, len, pos + headerLen);
-        let p = 0;
-        while (p + 8 <= buf.length) {
-          const s = buf.readUInt32BE(p);
-          if (buf.toString("latin1", p + 4, p + 8) === "mvhd" && p + 20 <= buf.length) {
-            const version = buf[p + 8];
-            const secs = version === 1 ? Number(buf.readBigUInt64BE(p + 12)) : buf.readUInt32BE(p + 12);
-            if (!secs) return null;
-            const d = new Date(Date.UTC(1904, 0, 1) + secs * 1000);
-            const y = d.getFullYear();
-            const m = d.getMonth() + 1;
-            return validYM(y, m) ? { y, m } : null;
-          }
-          if (s < 8) break;
-          p += s;
-        }
-        return null;
-      }
-      pos += atomSize;
-    }
-    return null;
-  } finally {
-    await fh.close();
-  }
+  const head = await readChunk(file, 512 * 1024);
+  return mvhdDateFromBuffer(head) ?? mvhdDateFromBuffer(await readChunk(file, 512 * 1024, true, size));
 }
+
 
 async function detectDate(item, useMetadata) {
   const byName = dateFromName(path.basename(item.path));

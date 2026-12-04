@@ -1,44 +1,53 @@
-# Photos & videos: free the phone, organize in pCloud
+# Photos & videos: free the phone, organize pCloud
 
-Three pieces work together:
+Your setup: **pCloud app on the iPhone**, **pCloud in a browser** on the computer, no pCloud desktop app.
 
-1. **pCloud Automatic Upload** gets everything off the iPhone.
-2. **`scripts/media-sort.mjs`** files the uploads into a clean library (by date, photos vs videos, by business) and parks duplicates.
-3. **Venture HQ → Media** indexes the albums and clips that matter per business so you can find them from the dashboard or Cmd+K.
+Three pieces:
 
-## 1. Free up the iPhone (do this first, in this order)
+1. **pCloud Automatic Upload** (iPhone app) gets everything off the phone.
+2. **`scripts/pcloud-sort.mjs`** reorganizes the photos *inside your pCloud account* over pCloud's API — nothing is downloaded, nothing syncs, you don't need the desktop app.
+3. **Venture HQ → Media** indexes the albums and clips worth finding again.
 
-Menu names can differ slightly between pCloud app versions.
+---
+
+## 1. Free up the iPhone
+
+Menu names shift between pCloud app versions; the shape of it is stable.
 
 1. **Check iCloud Photos first.** Settings → your name → iCloud → Photos.
-   - If it is **on**, deleting a photo on the phone deletes it from iCloud and every other Apple device too. That is fine once pCloud has it, but know it before you delete.
-   - If "Optimize iPhone Storage" is on, full-size originals are in iCloud, and pCloud has to download each one before uploading it. Expect the backup to be slow; keep the phone on Wi-Fi and power.
-2. **Turn on Automatic Upload** in the pCloud app (Settings → Automatic Upload). Enable both photos **and videos**, and give the app access to **All Photos** when iOS asks (not "Selected Photos").
-3. **Let it finish.** iOS pauses background uploads, so plug the phone in, stay on Wi-Fi, and leave the pCloud app open on screen. Large video libraries can take a night or two.
-4. **Verify before deleting anything.** Compare the item count in the iPhone Photos app (bottom of Library → All Photos) with the count in pCloud's `Automatic Upload` folder, and open a few of the newest and oldest videos in pCloud to confirm they play.
-5. **Delete from the phone.** Use pCloud's "Free up space" option if your app version has it (it removes only items already uploaded). Otherwise delete in the Photos app, largest videos first: Albums → Media Types → Videos.
-6. **Empty Recently Deleted** (Photos → Albums → Recently Deleted → Delete All). Space is not reclaimed until you do; iOS otherwise holds the files for 30 days.
+   - If it is **on**, deleting a photo on the phone also deletes it from iCloud and your other Apple devices. Fine once pCloud has a copy — just know it before you delete.
+   - If "Optimize iPhone Storage" is on, the full-size originals live in iCloud and pCloud must pull each one down before uploading. Expect it to be slow.
+2. **Turn on Automatic Upload** in the pCloud iPhone app (Settings → Automatic Upload). Enable **both photos and videos**, and grant **All Photos** access when iOS asks — not "Selected Photos".
+3. **Let it finish.** iOS suspends background uploads, so: plug in, stay on Wi-Fi, leave the pCloud app open and on screen. A large video library can take a night or two.
+4. **Verify before deleting anything.** Compare the count in Photos (Library → All Photos, scroll to the bottom) against the `Automatic Upload` folder in pCloud, and open a few of the oldest and newest videos in pCloud to confirm they really play.
+5. **Then delete from the phone.** Use pCloud's "Free up space" if your version has it (it only removes what is already uploaded). Otherwise delete in Photos, biggest videos first: Albums → Media Types → Videos.
+6. **Empty Recently Deleted** (Photos → Albums → Recently Deleted → Delete All). Until you do, iOS keeps the files 30 days and you get none of the space back.
 
-Going forward, leave Automatic Upload on and repeat steps 4-6 monthly.
+Leave Automatic Upload on afterwards and repeat steps 4–6 monthly.
+
+---
 
 ## 2. Sort the pCloud library
 
-Needs a computer with the **pCloud Drive** desktop app (your pCloud shows up as a normal drive) and Node 18+. No API keys, no extra installs.
+Runs on your computer and talks to pCloud over the internet. **Your photos never leave pCloud** — the script only tells pCloud where to move things, so it is fast regardless of library size and uses no bandwidth or disk.
+
+You need Node 18+ on the computer (`node --version` to check; if missing, install from nodejs.org). Then, from this project folder:
 
 ```bash
-# one time: create the folder skeleton, including an inbox folder per business
-npm run media:sort -- --init --dest "/path/to/pCloud Drive/Media Library"
+# 1. log in once and get a token (password is sent as a digest, never stored)
+npm run pcloud:sort -- --login
 
-# preview: prints what would happen, moves nothing
-npm run media:sort -- "/path/to/pCloud Drive/Automatic Upload" --dest "/path/to/pCloud Drive/Media Library"
+# 2. paste the token it prints, then preview — this moves nothing
+export PCLOUD_TOKEN='...the token...'
+npm run pcloud:sort -- --source "/Automatic Upload" --deep
 
-# do it
-npm run media:sort -- "/path/to/pCloud Drive/Automatic Upload" --dest "/path/to/pCloud Drive/Media Library" --apply
+# 3. when the preview looks right
+npm run pcloud:sort -- --source "/Automatic Upload" --deep --apply
 ```
 
-Typical pCloud Drive locations: `~/pCloud Drive` on Mac, `P:\` on Windows.
+On Windows PowerShell, use `$env:PCLOUD_TOKEN='...'` instead of `export`.
 
-Resulting layout:
+Resulting layout inside pCloud:
 
 ```
 Media Library/
@@ -47,31 +56,48 @@ Media Library/
   Personal/Videos/2026/2026-07/
   Business/Penthouse Yoga/Photos/2026/2026-07/
   Business/Penthouse Yoga/Videos/2026/2026-07/
-  _Duplicates/                          exact copies, parked for you to review and delete
-  _Reports/                             summary + move list for every run
+  _Duplicates/                          exact copies, parked for you to review
 ```
 
-How it decides:
+### How it decides
 
-- **Date**: a date in the filename, else the capture date inside the file (EXIF for JPEG/HEIC, header for MOV/MP4), else the file's modified time. The summary shows how many files used each; modified-time is the least reliable.
-- **Photos vs videos**: by file type. A Live Photo's short `.mov` stays next to its photo.
-- **Business**: the script cannot tell what is in a picture. A file goes under a business only if it sits in a folder named after that business (the `_Inbox/<Business>` folders, or any folder named e.g. `penthouse-yoga`). Everything else is Personal.
-- **Duplicates**: byte-identical files (files over 64 MB are compared by size plus their first and last 4 MB). A copy filed under a business is kept over a personal one, otherwise the oldest; the others move to `_Duplicates`. A file already in the library always wins over a new upload.
+- **Date** — in order: a date in the filename; then, with `--deep`, the real capture date read out of the file's own header (EXIF for JPEG/HEIC, the `mvhd` atom for MOV/MP4 — it fetches only the first and last 256 KB of each file); then pCloud's own timestamps. **Use `--deep`.** Without it, iPhone files named `IMG_1234.JPG` fall back to pCloud timestamps, which are often the *upload* date, so everything piles into the month you ran the backup. The summary always tells you how many dates came from each source.
+- **Photos vs videos** — by file type. A Live Photo's short `.mov` is kept beside its photo rather than dumped in Videos.
+- **Business** — the script cannot tell what is in a picture. A file is filed under a business only if it sits in a folder named after one (the `_Inbox/<Business>` folders, or any folder named e.g. `penthouse-yoga`). Everything else goes to Personal, sorted by date.
+- **Duplicates** — pCloud gives every file a content hash, so exact copies are spotted without downloading anything. A copy already in the library wins, then one filed under a business, then the oldest. The rest move to `_Duplicates`.
 
-Safety:
+### Safety
 
-- Dry run is the default. Nothing moves without `--apply`.
-- Nothing is ever deleted, including duplicates.
-- Every run writes a move list. Reverse a run with
-  `npm run media:sort -- --undo "<library>/_Reports/moves-<timestamp>.csv"`.
-- Re-running is safe: files already in the library are left alone and only new uploads are filed.
+- **Dry run is the default.** Nothing moves without `--apply`.
+- **Nothing is ever deleted** — not even duplicates.
+- **No file is ever overwritten.** pCloud's move API silently replaces a file if one of the same name is already at the destination, so the script reserves every destination name in advance and adds `-1`, `-2` where needed. If pCloud ever reports a replacement anyway, the run stops immediately rather than continuing.
+- **Every run is undoable.** Each run writes `media-reports/pcloud-moves-<timestamp>.csv`; reverse it with:
+  ```bash
+  npm run pcloud:sort -- --undo "media-reports/pcloud-moves-....csv"
+  ```
+- **Re-running is safe.** Files already filed are left alone; only new uploads get moved.
 
-The run summary also lists the 15 largest videos, which is the quickest way to see what is eating space.
+### Other flags
 
-Add `--no-metadata` to skip reading inside files (faster over a slow connection, but iPhone files named `IMG_1234` then fall back to modified time).
+| Flag | What it does |
+|---|---|
+| `--dest "<path>"` | library folder (default `/Media Library`) |
+| `--limit <n>` | only plan the first n files — good for a first look |
+| `--date-field earliest\|modified\|created` | which pCloud timestamp to trust when there is no better source (default `earliest`) |
+| `--region us\|eu\|auto` | pCloud data centre (default `auto`, tries both) |
 
-## 3. Index what matters in Venture HQ
+The summary also lists the 15 largest videos, which is the fastest way to see what is actually eating your space.
 
-Open **Media** in the top nav (or the Media section on any business page) and add an entry for each album or clip worth finding again: title, type, a pCloud share link or folder path, date shot, tags. Leave the business as "Personal" for non-business media. Entries are searchable from Cmd+K and filterable by type, business and tag.
+---
 
-Like the Documents index, this stores links only. The files stay in pCloud.
+## 3. If you ever install the pCloud desktop app
+
+`scripts/media-sort.mjs` (`npm run media:sort`) does the same job against a normal folder on disk — pCloud Drive, an external drive, anything. Same layout, same safety rules, same `--undo`. See `--help`.
+
+---
+
+## 4. Index what matters in Venture HQ
+
+Open **Media** in the top nav, or the Media section on any business page, and add the albums and clips worth finding again: title, type, a pCloud share link, date shot, tags. Leave the business as "Personal" for non-business media. Everything added is searchable from Cmd+K and filterable by type, business and tag.
+
+Like the Documents index, this stores links only — the files stay in pCloud.
