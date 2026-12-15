@@ -2,15 +2,18 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 import { format } from "date-fns";
 import { prisma } from "@/lib/prisma";
+import { requireOrg } from "@/lib/org";
 import Kanban from "@/components/Kanban";
 import NotesEditor from "@/components/NotesEditor";
 import {
   AddContactForm,
   AddDocumentForm,
   AddLinkForm,
+  DeleteBusinessButton,
   DeleteButton,
+  LogoUploader,
+  WebsiteEditor,
 } from "@/components/BusinessForms";
-import { BUSINESS_STATUS_STYLES } from "@/lib/constants";
 import { dueLabel, isOverdue } from "@/lib/dates";
 
 export const dynamic = "force-dynamic";
@@ -24,8 +27,9 @@ const CATEGORY_COLORS: Record<string, string> = {
 };
 
 export default async function BusinessPage({ params }: { params: { slug: string } }) {
+  const { orgId } = await requireOrg();
   const business = await prisma.business.findUnique({
-    where: { slug: params.slug },
+    where: { organizationId_slug: { organizationId: orgId, slug: params.slug } },
     include: {
       tasks: { orderBy: [{ dueDate: "asc" }, { createdAt: "desc" }] },
       documents: { orderBy: { createdAt: "desc" } },
@@ -35,8 +39,6 @@ export default async function BusinessPage({ params }: { params: { slug: string 
   });
   if (!business) notFound();
 
-  const badge = BUSINESS_STATUS_STYLES[business.status] ?? BUSINESS_STATUS_STYLES.active;
-
   return (
     <div className="space-y-5">
       {/* Header */}
@@ -45,11 +47,26 @@ export default async function BusinessPage({ params }: { params: { slug: string 
         style={{ borderLeft: `3px solid ${business.color}` }}
       >
         <div className="flex flex-wrap items-center gap-3">
-          <h1 className="text-lg font-semibold">{business.name}</h1>
-          <span className={`chip ${badge.className}`}>{badge.label}</span>
-          <span className="text-sm text-ink-faint">{business.description}</span>
+          <LogoUploader
+            businessId={business.id}
+            name={business.name}
+            color={business.color}
+            logoUrl={business.logoUrl}
+          />
+          <div className="flex flex-wrap items-center gap-3">
+            <h1 className="text-lg font-semibold">{business.name}</h1>
+            <span className="text-sm text-ink-faint">{business.description}</span>
+          </div>
+          <div className="ml-auto">
+            <DeleteBusinessButton id={business.id} name={business.name} />
+          </div>
         </div>
         <div className="mt-2.5 flex flex-wrap items-center gap-2 text-xs">
+          <WebsiteEditor
+            businessId={business.id}
+            website={business.website}
+            color={business.color}
+          />
           {business.links.map((l) => (
             <span key={l.id} className="inline-flex items-center gap-1 rounded border border-surface-edge bg-surface-overlay px-2 py-1">
               <a
@@ -77,7 +94,6 @@ export default async function BusinessPage({ params }: { params: { slug: string 
           tasks={business.tasks.map((t) => ({
             id: t.id,
             title: t.title,
-            priority: t.priority,
             status: t.status,
             dueText: dueLabel(t.dueDate),
             overdue: isOverdue(t.dueDate),

@@ -112,22 +112,35 @@ const businesses = [
 async function main() {
   console.log("Seeding Venture HQ…");
 
+  // Multi-tenant: sample data lives under a single owner org. Point
+  // SEED_CLERK_USER_ID at your real Clerk user id to seed your own account;
+  // the "dev-seed-user" default is only reachable in local development.
+  const clerkUserId = process.env.SEED_CLERK_USER_ID ?? "dev-seed-user";
+  const org = await prisma.organization.upsert({
+    where: { clerkUserId },
+    update: {},
+    create: { clerkUserId, name: "RP's HQ" },
+  });
+
   for (const b of businesses) {
     await prisma.business.upsert({
-      where: { slug: b.slug },
+      where: { organizationId_slug: { organizationId: org.id, slug: b.slug } },
       update: b,
-      create: b,
+      create: { ...b, organizationId: org.id },
     });
   }
 
   const bySlug: Record<string, string> = {};
-  for (const b of await prisma.business.findMany()) bySlug[b.slug] = b.id;
+  for (const b of await prisma.business.findMany({ where: { organizationId: org.id } }))
+    bySlug[b.slug] = b.id;
 
-  // Wipe non-business data so re-seeding stays clean
-  await prisma.task.deleteMany();
-  await prisma.document.deleteMany();
-  await prisma.contact.deleteMany();
-  await prisma.link.deleteMany();
+  // Wipe non-business data so re-seeding stays clean — this org only;
+  // never touch other tenants' rows.
+  const inOrg = { business: { organizationId: org.id } };
+  await prisma.task.deleteMany({ where: inOrg });
+  await prisma.document.deleteMany({ where: inOrg });
+  await prisma.contact.deleteMany({ where: inOrg });
+  await prisma.link.deleteMany({ where: inOrg });
 
   await prisma.task.createMany({
     data: [
@@ -210,16 +223,72 @@ async function main() {
     ],
   });
 
-  // v2 structural sample: one deal in the CRE pipeline
-  await prisma.deal.deleteMany();
-  await prisma.deal.create({
-    data: {
-      businessId: bySlug["cre-direct-buying"],
-      name: "6416 Conley St",
-      stage: "TITLE",
-      address: "6416 Conley St, Houston, TX",
-      notes: "Under contract; title curative in progress.",
-    },
+  // Content calendar + pipeline samples (Green Shoots is the content business)
+  await prisma.contentPost.deleteMany({ where: inOrg });
+  await prisma.contentPost.createMany({
+    data: [
+      { businessId: bySlug["green-shoots-studio"], title: "Client reel: morning routine BTS", platform: "instagram", status: "SCHEDULED", scheduledFor: daysFromNow(1) },
+      { businessId: bySlug["green-shoots-studio"], title: "Wellness brand carousel: 5 content mistakes", platform: "instagram", status: "DRAFTED" },
+      { businessId: bySlug["green-shoots-studio"], title: "TikTok: studio tour", platform: "tiktok", status: "IDEA" },
+      { businessId: bySlug["brooklyn-tiny-farm"], title: "Microgreens harvest timelapse", platform: "instagram", status: "SCHEDULED", scheduledFor: daysFromNow(3) },
+    ],
+  });
+
+  await prisma.pipelineItem.deleteMany({ where: inOrg });
+  await prisma.pipelineItem.createMany({
+    data: [
+      { businessId: bySlug["steadyhand-ai"], name: "Logistics firm — AI audit", kind: "client", stage: "IN_TALKS", valueCts: 450000, contact: "ops@logisticsfirm.com" },
+      { businessId: bySlug["green-shoots-studio"], name: "Wellness brand Q3 retainer", kind: "client", stage: "COMMITTED", valueCts: 600000 },
+      { businessId: bySlug["brooklyn-tiny-farm"], name: "Restaurant standing order — 20 trays/wk", kind: "order", stage: "IN_PROGRESS", valueCts: 32000 },
+    ],
+  });
+
+  // Money Log samples
+  await prisma.ledgerEntry.deleteMany({ where: inOrg });
+  await prisma.ledgerEntry.createMany({
+    data: [
+      { businessId: bySlug["penthouse-yoga"], type: "REVENUE", amountCts: 486000, memo: "Class packs + drop-ins, week of 7/7", date: daysFromNow(-3, 12) },
+      { businessId: bySlug["penthouse-yoga"], type: "EXPENSE", amountCts: 320000, memo: "July rent — 231 Norman Ave", date: daysFromNow(-1, 12) },
+      { businessId: bySlug["brooklyn-tiny-farm"], type: "REVENUE", amountCts: 64000, memo: "Restaurant deliveries", date: daysFromNow(-2, 12) },
+      { businessId: bySlug["brooklyn-tiny-farm"], type: "EXPENSE", amountCts: 11500, memo: "Seed + trays restock", date: daysFromNow(-5, 12) },
+      { businessId: bySlug["green-shoots-studio"], type: "REVENUE", amountCts: 250000, memo: "Reel edits — wellness client invoice", date: daysFromNow(-4, 12) },
+      { businessId: bySlug["clean-plate-nyc"], type: "EXPENSE", amountCts: 78000, memo: "Organic produce wholesale", date: daysFromNow(-2, 12) },
+    ],
+  });
+
+  // Deal Tracker samples: the CRE pipeline
+  await prisma.deal.deleteMany({ where: inOrg });
+  await prisma.deal.createMany({
+    data: [
+      {
+        businessId: bySlug["cre-direct-buying"],
+        name: "6416 Conley St",
+        stage: "TITLE",
+        address: "6416 Conley St, Houston, TX",
+        askingCts: 82500000,
+        offerCts: 71000000,
+        contact: "Houston title officer — 713-555-0134",
+        targetClose: daysFromNow(21),
+        notes: "Under contract; title curative in progress.",
+      },
+      {
+        businessId: bySlug["cre-direct-buying"],
+        name: "Eastex warehouse lead",
+        stage: "LEAD",
+        address: "Eastex Fwy, Houston, TX",
+        askingCts: 145000000,
+        contact: "Owner direct — via sellyourwarehousedirect form",
+        notes: "12k sqft, owner motivated, wants quick close.",
+      },
+      {
+        businessId: bySlug["cre-direct-buying"],
+        name: "Conroe flex space",
+        stage: "UNDERWRITING",
+        address: "Conroe, TX",
+        askingCts: 98000000,
+        notes: "Running comps; roof age unknown — ask for inspection records.",
+      },
+    ],
   });
 
   console.log("Seed complete.");
